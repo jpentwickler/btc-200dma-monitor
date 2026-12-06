@@ -54,7 +54,8 @@ Thresholds are set in `monitor/signals.py` (`CONFIRM_CLOSES`, `FLOOR_BAND`, `SLO
 
 - Daily candles close at 00:00 UTC. Kraken's weekly candles close on Thursdays 00:00 UTC, so the
   200-week value can differ slightly from charts that use Monday-based weeks.
-- Kraken returns up to 720 candles per interval, so the history covers roughly the last 520 days.
+- Kraken returns up to 720 candles per interval. Each run merges them into `daily.csv` and `weekly.csv`,
+  so the stored history keeps growing (daily from Dec 2024, weekly from Oct 2013) instead of rolling off.
 - Run locally: `pip install -r requirements.txt && python -m monitor.build --out site`
 - Run tests: `python -m pytest -q`
 - Trigger a run manually: Actions → *Daily BTC 200-DMA report* → *Run workflow*.

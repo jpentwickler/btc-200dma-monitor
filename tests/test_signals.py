@@ -74,3 +74,15 @@ def test_render_smoke():
     daily, weekly = make_data(closes)
     page = render(build_table(daily, weekly, CFG), CFG)
     assert "<!DOCTYPE html>" in page and "WAIT" in page
+
+
+def test_store_keeps_old_and_updates(tmp_path):
+    from monitor.store import merge_closes
+    p = tmp_path / "daily.csv"
+    first = pd.DataFrame({"date": pd.date_range("2026-01-01", periods=3), "close": [1.0, 2.0, 3.0]})
+    merge_closes(p, first, "date")
+    # Kraken window moved: the oldest day is gone, the last day was revised, a new day arrived
+    second = pd.DataFrame({"date": pd.date_range("2026-01-02", periods=3), "close": [2.0, 3.5, 4.0]})
+    out = merge_closes(p, second, "date")
+    assert out["close"].tolist() == [1.0, 2.0, 3.5, 4.0]
+    assert pd.read_csv(p)["date"].tolist()[0] == "2026-01-01"

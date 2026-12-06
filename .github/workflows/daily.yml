@@ -35,11 +35,11 @@ jobs:
       - name: Build report
         run: python -m monitor.build --out site
 
-      - name: Commit history.csv and costbasis.csv
+      - name: Commit stored data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add history.csv
+          git add history.csv daily.csv weekly.csv
           if [ -f costbasis.csv ]; then git add costbasis.csv; fi
           git diff --cached --quiet || git commit -m "Daily report $(date -u +%F)"
           git push || echo "history push skipped"

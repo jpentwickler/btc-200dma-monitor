@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import costbasis, kraken, powerlaw
+from . import costbasis, kraken, powerlaw, store
 from .render import render
 from .signals import Config, build_table
 
@@ -19,11 +19,15 @@ def main() -> None:
     p.add_argument("--out", default="site")
     p.add_argument("--history", default="history.csv")
     p.add_argument("--costbasis", default="costbasis.csv")
+    p.add_argument("--daily", default="daily.csv")
+    p.add_argument("--weekly", default="weekly.csv")
     args = p.parse_args()
 
     cfg = Config()
-    weekly = kraken.fetch_weekly()
-    table = build_table(kraken.fetch_daily(), weekly, cfg)
+    # raw closes are stored in the repo so history keeps growing past Kraken's 720-candle limit
+    daily = store.merge_closes(Path(args.daily), kraken.fetch_daily(), "date")
+    weekly = store.merge_closes(Path(args.weekly), kraken.fetch_weekly(), "week_end")
+    table = build_table(daily, weekly, cfg)
     if table.empty:
         raise SystemExit("Not enough data to compute the 200-day average")
 
@@ -53,6 +57,8 @@ def main() -> None:
           f"sma200w={last['sma200w']:.0f} streak={last['streak']} status={last['status']}")
     own = powerlaw.fit(weekly["week_end"], weekly["close"])
     print(f"powerlaw own fit: a={own.a:.3f} b={own.b:.3f} sigma={own.sigma:.3f} r2={own.r2:.3f} n={own.n}")
+    print(f"stored closes: daily {len(daily)} ({daily['date'].min():%Y-%m-%d}..), "
+          f"weekly {len(weekly)} ({weekly['week_end'].min():%Y-%m-%d}..)")
     if cb_error:
         print(cb_error)
     if check is not None:
