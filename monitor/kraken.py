@@ -27,19 +27,19 @@ def parse_ohlc(payload: dict) -> pd.DataFrame:
     return df
 
 
-def fetch(interval: int, session: requests.Session | None = None) -> pd.DataFrame:
+def fetch(interval: int, session: requests.Session | None = None, pair: str = PAIR) -> pd.DataFrame:
     s = session or requests.Session()
-    r = s.get(URL, params={"pair": PAIR, "interval": interval}, timeout=30)
+    r = s.get(URL, params={"pair": pair, "interval": interval}, timeout=30)
     r.raise_for_status()
     return parse_ohlc(r.json())
 
 
-def fetch_daily() -> pd.DataFrame:
-    df = fetch(DAY)
+def fetch_daily(pair: str = PAIR) -> pd.DataFrame:
+    df = fetch(DAY, pair=pair)
     return df.rename(columns={"start": "date"})
 
 
-def fetch_weekly() -> pd.DataFrame:
-    df = fetch(WEEK)
+def fetch_weekly(pair: str = PAIR) -> pd.DataFrame:
+    df = fetch(WEEK, pair=pair)
     df["week_end"] = df["start"] + pd.Timedelta(days=7)
     return df[["week_end", "close"]]

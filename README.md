@@ -39,6 +39,14 @@ A long-term reference model, price = 10^a × days^b (days since 3 Jan 2009), **c
 - **Own fit**: OLS on Kraken weekly closes since Oct 2013, re-fitted every run as an independent
   cross-check of the published exponent.
 
+## € / $ switch
+
+The page shows every value in USD or EUR (switch at the top right, remembered per browser).
+EUR closes come from Kraken BTC/EUR (stored in `daily_eur.csv`, `weekly_eur.csv`); the 200-day and
+200-week averages are computed from them. Cost basis and power law exist only in USD and are converted
+at the rate implied by Kraken (BTC/USD ÷ BTC/EUR). **The status and streak are always computed in USD**,
+so both views show the same signal.
+
 ## Status rules
 
 | Status | Meaning |
