@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import costbasis, kraken
+from . import costbasis, kraken, powerlaw
 from .render import render
 from .signals import Config, build_table
 
@@ -22,7 +22,8 @@ def main() -> None:
     args = p.parse_args()
 
     cfg = Config()
-    table = build_table(kraken.fetch_daily(), kraken.fetch_weekly(), cfg)
+    weekly = kraken.fetch_weekly()
+    table = build_table(kraken.fetch_daily(), weekly, cfg)
     if table.empty:
         raise SystemExit("Not enough data to compute the 200-day average")
 
@@ -38,7 +39,7 @@ def main() -> None:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "index.html").write_text(
-        render(table, cfg, cb=cb, check=check, cb_error=cb_error), encoding="utf-8")
+        render(table, cfg, cb=cb, check=check, cb_error=cb_error, weekly=weekly), encoding="utf-8")
 
     csv = table.assign(date=table["date"].dt.strftime("%Y-%m-%d")).round(
         {"close": 2, "sma200d": 2, "sma200w": 2, "dist_dma": 4, "dist_wma": 4, "dma_slope": 4})
@@ -50,6 +51,8 @@ def main() -> None:
     last = table.iloc[-1]
     print(f"{last['date']:%Y-%m-%d} close={last['close']:.0f} sma200d={last['sma200d']:.0f} "
           f"sma200w={last['sma200w']:.0f} streak={last['streak']} status={last['status']}")
+    own = powerlaw.fit(weekly["week_end"], weekly["close"])
+    print(f"powerlaw own fit: a={own.a:.3f} b={own.b:.3f} sigma={own.sigma:.3f} r2={own.r2:.3f} n={own.n}")
     if cb_error:
         print(cb_error)
     if check is not None:

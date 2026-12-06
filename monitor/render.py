@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from .costbasis import CheckResult
+from . import powerlaw as plm
 from .signals import CANDIDATE, CONFIRMED, FLOOR, WAIT, Config
 
 STATUS_STYLE = {
@@ -47,6 +48,41 @@ def costbasis_frame(table: pd.DataFrame, cb: pd.DataFrame) -> pd.DataFrame:
     return f.reset_index()
 
 
+def powerlaw_data(table: pd.DataFrame, weekly: pd.DataFrame, own: plm.Model) -> dict:
+    """Weekly closes (+ latest daily close) on a log-days axis, with both models' lines."""
+    pts = weekly[["week_end", "close"]].rename(columns={"week_end": "date"})
+    pts = pd.concat([pts[pts["date"] < table["date"].iloc[-1]],
+                     table[["date", "close"]].tail(1)]).reset_index(drop=True)
+    days = plm.days_since_genesis(pts["date"])
+    grid_dates = pd.date_range(pts["date"].iloc[0], "2029-01-01", freq="7D")
+    gdays = plm.days_since_genesis(grid_dates)
+    P = plm.PUBLISHED
+    years = list(range(pts["date"].iloc[0].year + 1, 2030))
+    return {
+        "days": days.tolist(), "price": _num(pts["close"]),
+        "dates": pts["date"].dt.strftime("%Y-%m-%d").tolist(),
+        "ratio": _num(pts["close"] / P.center(days), 4),
+        "gdays": gdays.tolist(), "gdates": grid_dates.strftime("%Y-%m-%d").tolist(),
+        "center": _num(pd.Series(P.center(gdays))), "lower": _num(pd.Series(P.lower(gdays))),
+        "upper": _num(pd.Series(P.upper(gdays))), "own": _num(pd.Series(own.center(gdays))),
+        "tickvals": plm.days_since_genesis([pd.Timestamp(f"{y}-01-01") for y in years]).tolist(),
+        "ticktext": [str(y) for y in years],
+        "band_lo": round(10 ** (-plm.BAND_SIGMAS * P.sigma), 4),
+        "band_hi": round(10 ** (plm.BAND_SIGMAS * P.sigma), 4),
+    }
+
+
+def _powerlaw_card(table: pd.DataFrame) -> str:
+    last = table.iloc[-1]
+    d = plm.days_since_genesis([last["date"]])
+    P = plm.PUBLISHED
+    c, lo = float(P.center(d)[0]), float(P.lower(d)[0])
+    z = float(P.zscore(d, last["close"])[0])
+    return (f"<div class='card'><div class='k'>Power law center</div><div class='v'>{_usd(c)}</div>"
+            f"<div class='s'>price {_pct(last['close'] / c - 1)} · {z:+.1f}σ · "
+            f"lower band {_usd(lo)}</div></div>")
+
+
 def _cost_cards(table, cb, check: CheckResult | None, cb_error: str | None) -> tuple[str, str]:
     if cb is None or cb.empty:
         msg = html.escape(cb_error or "no cost-basis data yet")
@@ -76,7 +112,7 @@ def _cost_cards(table, cb, check: CheckResult | None, cb_error: str | None) -> t
 
 def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = None,
            cb: pd.DataFrame | None = None, check: CheckResult | None = None,
-           cb_error: str | None = None) -> str:
+           cb_error: str | None = None, weekly: pd.DataFrame | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     berlin = now.astimezone(ZoneInfo("Europe/Berlin")).strftime("%d.%m.%Y %H:%M")
     last = table.iloc[-1]
@@ -100,6 +136,18 @@ def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = N
             "ratio": _num(f["ratio"], 4),
         }
     cost_cards, cost_warn = _cost_cards(table, cb, check, cb_error)
+    chart3, pl_card, pl_html = None, "", ""
+    if weekly is not None and len(weekly) > 50:
+        own = plm.fit(weekly["week_end"], weekly["close"])
+        chart3 = powerlaw_data(table, weekly, own)
+        pl_card = _powerlaw_card(table)
+        P = plm.PUBLISHED
+        pl_html = f"""
+<h2>Power law</h2>
+<div class="muted">Price against Bitcoin's age (days since 3 Jan 2009, log scale). Solid line and band: {P.name},
+price = 10^{P.a} × days^{P.b}, band = ±2σ (σ = {P.sigma} in log10). Dashed line: own fit on Kraken weekly closes since
+{own.start:%b %Y} ({own.n} weeks): exponent {own.b:.3f}, R² = {own.r2:.3f}. A fitted curve, not a law; shown as a long-term reference only.</div>
+<div id="chart3" class="chart" style="height:600px"></div>"""
 
     rows = []
     for _, r in table.tail(30).iloc[::-1].iterrows():
@@ -131,7 +179,7 @@ On-chain values come from BGeometrics with about a 7-day delay.</div>
  h1{{font-size:1.3rem;margin:0 0 4px}} h2{{font-size:1.1rem;margin:28px 0 4px}} .muted{{color:#64748b;font-size:.85rem;margin-bottom:8px}}
  .status{{border-radius:12px;padding:18px 20px;color:#fff;margin:16px 0;background:{colour}}}
  .status .label{{font-size:1.6rem;font-weight:700;letter-spacing:.02em}}
- .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-bottom:16px}}
+ .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}}
  .card{{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}}
  .card .k{{font-size:.75rem;color:#64748b;text-transform:uppercase;letter-spacing:.04em}}
  .card .v{{font-size:1.25rem;font-weight:600;margin-top:2px}} .card .s{{font-size:.85rem;color:#475569}}
@@ -156,6 +204,9 @@ On-chain values come from BGeometrics with about a 7-day delay.</div>
   <div class="s">price {_pct(last['dist_wma'])}</div></div>
  <div class="card"><div class="k">Closes above 200-DMA</div><div class="v">{int(last['streak'])} / {cfg.confirm_closes}</div>
   <div class="s">needed to confirm</div></div>
+</div>
+<div class="grid valuation">
+ {pl_card}
  {cost_cards}
 </div>
 {cost_warn}
@@ -163,6 +214,7 @@ On-chain values come from BGeometrics with about a 7-day delay.</div>
 <h2>Trend</h2>
 <div id="chart" class="chart"></div>
 {chart2_html}
+{pl_html}
 
 <div class="tablewrap"><table>
 <thead><tr><th>Date</th><th>Close</th><th>200-DMA</th><th>vs DMA</th><th>200-WMA</th><th>vs WMA</th><th>Streak</th><th>Status</th></tr></thead>
@@ -181,6 +233,7 @@ Data: <a href="history.csv">history.csv</a> · <a href="costbasis.csv">costbasis
 <script>
 const d1 = {json.dumps(chart1)};
 const d2 = {json.dumps(chart2)};
+const d3 = {json.dumps(chart3)};
 const end = d1.dates[d1.dates.length - 1];
 const start = new Date(new Date(end).getTime() - 365 * 864e5).toISOString().slice(0, 10);
 const buttons = [{{count:3,label:'3M',step:'month',stepmode:'backward'}},
@@ -230,6 +283,27 @@ if (d2) {{
     Plotly.relayout(dst, upd).then(() => {{ syncing = false; }});
   }});
   link('chart', 'chart2'); link('chart2', 'chart');
+}}
+if (d3) {{
+  const band = {{color:'#d97706', width:1, dash:'dot'}};
+  Plotly.newPlot('chart3', [
+    {{x:d3.gdays, y:d3.upper, customdata:d3.gdates, name:'Upper band', line:band, hovertemplate:'%{{customdata}}: $%{{y:,.0f}}'}},
+    {{x:d3.gdays, y:d3.lower, customdata:d3.gdates, name:'Lower band', line:band, fill:'tonexty', fillcolor:'rgba(217,119,6,0.07)', hovertemplate:'%{{customdata}}: $%{{y:,.0f}}'}},
+    {{x:d3.gdays, y:d3.center, customdata:d3.gdates, name:'Power law (published)', line:{{color:'#d97706', width:2}}, hovertemplate:'%{{customdata}}: $%{{y:,.0f}}'}},
+    {{x:d3.gdays, y:d3.own, customdata:d3.gdates, name:'Own fit', line:{{color:'#7c3aed', width:1.5, dash:'dash'}}, hovertemplate:'%{{customdata}}: $%{{y:,.0f}}'}},
+    {{x:d3.days, y:d3.price, customdata:d3.dates, name:'Price (weekly)', line:{{color:'#0f172a', width:1.5}}, hovertemplate:'%{{customdata}}: $%{{y:,.0f}}'}},
+    {{x:d3.days, y:d3.ratio, customdata:d3.dates, name:'Price ÷ power law', yaxis:'y2', showlegend:false, line:{{color:'#0f172a', width:1.5}}, hovertemplate:'%{{customdata}}: %{{y:.2f}}×'}}
+  ], {{
+    margin:{{l:60,r:20,t:30,b:40}}, hovermode:'closest', legend:{{orientation:'h', y:1.08}},
+    xaxis:{{type:'log', tickvals:d3.tickvals, ticktext:d3.ticktext, anchor:'y2'}},
+    yaxis:{{type:'log', domain:[0.38, 1], tickvals:[10,100,1e3,1e4,1e5,1e6], ticktext:['$10','$100','$1k','$10k','$100k','$1M']}},
+    yaxis2:{{type:'log', domain:[0, 0.28], title:{{text:'Price ÷ power law'}}, tickvals:[0.25,0.5,1,2,4], ticktext:['0.25','0.5','1','2','4']}},
+    shapes:[
+      {{type:'line', xref:'paper', x0:0, x1:1, yref:'y2', y0:1, y1:1, line:{{color:'#d97706', width:1}}}},
+      {{type:'line', xref:'paper', x0:0, x1:1, yref:'y2', y0:d3.band_lo, y1:d3.band_lo, line:{{color:'#d97706', width:1, dash:'dot'}}}},
+      {{type:'line', xref:'paper', x0:0, x1:1, yref:'y2', y0:d3.band_hi, y1:d3.band_hi, line:{{color:'#d97706', width:1, dash:'dot'}}}}
+    ]
+  }}, cfg);
 }}
 </script></body></html>
 """

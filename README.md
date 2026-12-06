@@ -29,6 +29,16 @@ The full 4-year history is downloaded once into `costbasis.csv`; each night only
 verifies realized cap = investor cap + thermocap within 1%, no daily jump above 3% and an age
 under 14 days. If BGeometrics fails, the page still builds with the stored values and a warning.
 
+## Power law
+
+A long-term reference model, price = 10^a × days^b (days since 3 Jan 2009), **calculated here**:
+
+- **Published**: Santostasi & Perrenod (2026), a = −16.509, b = 5.690; band = ±2σ of residuals
+  (σ = 0.302 in log10, i.e. 0.25× to 4.0× the center line). The band comes from the TradingView
+  "Bitcoin Power Law" script; the paper defines no corridor.
+- **Own fit**: OLS on Kraken weekly closes since Oct 2013, re-fitted every run as an independent
+  cross-check of the published exponent.
+
 ## Status rules
 
 | Status | Meaning |
