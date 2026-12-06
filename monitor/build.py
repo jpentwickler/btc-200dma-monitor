@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import costbasis, fx, kraken, powerlaw, store
+from . import costbasis, fx, kraken, market, powerlaw, store
 from .render import View
 from .render import render
 from .signals import Config, build_table
@@ -24,6 +24,7 @@ def main() -> None:
     p.add_argument("--weekly", default="weekly.csv")
     p.add_argument("--daily-eur", default="daily_eur.csv")
     p.add_argument("--weekly-eur", default="weekly_eur.csv")
+    p.add_argument("--market", default="market.csv")
     args = p.parse_args()
 
     cfg = Config()
@@ -53,6 +54,9 @@ def main() -> None:
         cb_eur = fx.costbasis_in_eur(cb, rate) if not cb.empty else None
         eur_view = View("eur", t_eur, cb_eur, divisor=lambda d: fx.rate_at(rate, d),
                         rate_last=float(fx.rate_at(rate, [table["date"].iloc[-1]]).iloc[0]))
+        mk = market.build(daily, daily_eur, cb)
+        mk.to_csv(args.market, index=False)
+        print(f"market.csv: {len(mk)} rows, last {mk['date'].iloc[-1]}")
         print(f"eur: close={t_eur.iloc[-1]['close']:.0f} sma200d={t_eur.iloc[-1]['sma200d']:.0f} "
               f"rate={eur_view.rate_last:.4f} rows={len(t_eur)}")
     except Exception as exc:  # noqa: BLE001
@@ -68,8 +72,9 @@ def main() -> None:
         {"close": 2, "sma200d": 2, "sma200w": 2, "dist_dma": 4, "dist_wma": 4, "dma_slope": 4})
     csv.to_csv(args.history, index=False)
     csv.to_csv(out / "history.csv", index=False)
-    if cb_path.exists():
-        (out / "costbasis.csv").write_text(cb_path.read_text())
+    for f in (cb_path, Path(args.market)):
+        if f.exists():
+            (out / f.name).write_text(f.read_text())
 
     last = table.iloc[-1]
     print(f"{last['date']:%Y-%m-%d} close={last['close']:.0f} sma200d={last['sma200d']:.0f} "
