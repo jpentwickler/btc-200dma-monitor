@@ -15,6 +15,20 @@ Every night at 00:10 UTC (01:10 Berlin), GitHub Actions:
 3. Assigns a status to each day.
 4. Publishes `index.html` and `history.csv` to GitHub Pages and commits `history.csv` to the repo.
 
+## Cost basis (on-chain)
+
+The page also shows two cost-basis prices, **retrieved** (not calculated) from the free
+[BGeometrics API](https://bitcoin-data.com) with about a 7-day delay:
+
+- **Realized price**: every coin valued at the price when it last moved, averaged over all coins.
+- **True Market Mean** (Active Investor Price, Cointime Economics by Checkmate and David Puell):
+  excludes miner issuance and weights coins by activity, approximating what active investors paid.
+
+The full 4-year history is downloaded once into `costbasis.csv`; each night only the last
+3 weeks are re-fetched (6 requests; the free tier allows about 15/day). A daily data check
+verifies realized cap = investor cap + thermocap within 1%, no daily jump above 3% and an age
+under 14 days. If BGeometrics fails, the page still builds with the stored values and a warning.
+
 ## Status rules
 
 | Status | Meaning |

@@ -1,4 +1,4 @@
-"""Render the signal table as a single static HTML page."""
+"""Render the signal table (and optional cost-basis data) as a single static HTML page."""
 from __future__ import annotations
 
 import html
@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from .costbasis import CheckResult
 from .signals import CANDIDATE, CONFIRMED, FLOOR, WAIT, Config
 
 STATUS_STYLE = {
@@ -16,29 +17,89 @@ STATUS_STYLE = {
     CANDIDATE: ("#2563eb", "Price has closed above the 200-day average. Waiting for confirmation."),
     CONFIRMED: ("#15803d", "Price has held above the 200-day average for the required number of closes."),
 }
+FFILL_LIMIT = 10  # days a delayed cost-basis value may be carried forward for the ratio
 
 
-def _usd(x: float) -> str:
-    return "–" if pd.isna(x) else f"${x:,.0f}"
+def _usd(x) -> str:
+    return "–" if x is None or pd.isna(x) else f"${x:,.0f}"
 
 
-def _pct(x: float) -> str:
-    return "–" if pd.isna(x) else f"{x:+.1%}"
+def _pct(x) -> str:
+    return "–" if x is None or pd.isna(x) else f"{x:+.1%}"
 
 
-def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = None) -> str:
+def _num(s: pd.Series, nd: int = 2) -> list:
+    return [None if pd.isna(v) else round(float(v), nd) for v in s]
+
+
+def costbasis_frame(table: pd.DataFrame, cb: pd.DataFrame) -> pd.DataFrame:
+    """Daily frame for chart 2: price (Kraken where available, else BGeometrics),
+    realized price, True Market Mean, and price / TMM."""
+    k = table.set_index("date")["close"]
+    c = cb.set_index("date")
+    idx = k.index.union(c.index)
+    f = pd.DataFrame(index=idx)
+    f["price"] = k.reindex(idx).combine_first(c["price"].reindex(idx))
+    f["realized_price"] = c["realized_price"].reindex(idx)
+    f["tmm"] = c["tmm"].reindex(idx)
+    f["ratio"] = f["price"] / f["tmm"].ffill(limit=FFILL_LIMIT)
+    f.index.name = "date"
+    return f.reset_index()
+
+
+def _cost_cards(table, cb, check: CheckResult | None, cb_error: str | None) -> tuple[str, str]:
+    if cb is None or cb.empty:
+        msg = html.escape(cb_error or "no cost-basis data yet")
+        return "", f"<div class='warn'>⚠️ Cost-basis data unavailable: {msg}</div>"
+    close = table.iloc[-1]["close"]
+    mark = "✅" if check and check.ok else "⚠️"
+    tip = "Data check passed" if check and check.ok else "; ".join(check.messages if check else [])
+    cards = []
+    for col, label, sub in (("realized_price", "Realized price", "all coins"),
+                            ("tmm", "True Market Mean", "active investors")):
+        s = cb.dropna(subset=[col])
+        if s.empty:
+            continue
+        v, d = s.iloc[-1][col], s.iloc[-1]["date"]
+        cards.append(
+            f"<div class='card'><div class='k'>{label} <span title='{html.escape(tip)}'>{mark}</span></div>"
+            f"<div class='v'>{_usd(v)}</div><div class='s'>price {_pct(close / v - 1)} · {sub} · "
+            f"value of {d:%d.%m.}</div></div>")
+    notes = []
+    if check and not check.ok:
+        notes.append("Data check: " + "; ".join(check.messages))
+    if cb_error:
+        notes.append(cb_error + " (showing stored values)")
+    warn = "".join(f"<div class='warn'>⚠️ {html.escape(n)}</div>" for n in notes)
+    return "".join(cards), warn
+
+
+def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = None,
+           cb: pd.DataFrame | None = None, check: CheckResult | None = None,
+           cb_error: str | None = None) -> str:
     now = now or datetime.now(timezone.utc)
     berlin = now.astimezone(ZoneInfo("Europe/Berlin")).strftime("%d.%m.%Y %H:%M")
     last = table.iloc[-1]
     colour, explanation = STATUS_STYLE[last["status"]]
     slope = "rising" if last["dma_slope"] > 0 else "falling"
 
-    chart = {
+    chart1 = {
         "dates": table["date"].dt.strftime("%Y-%m-%d").tolist(),
-        "close": table["close"].round(2).tolist(),
-        "sma200d": table["sma200d"].round(2).tolist(),
-        "sma200w": [None if pd.isna(v) else round(v, 2) for v in table["sma200w"]],
+        "close": _num(table["close"]),
+        "sma200d": _num(table["sma200d"]),
+        "sma200w": _num(table["sma200w"]),
     }
+    chart2 = None
+    if cb is not None and not cb.empty:
+        f = costbasis_frame(table, cb)
+        chart2 = {
+            "dates": f["date"].dt.strftime("%Y-%m-%d").tolist(),
+            "price": _num(f["price"]),
+            "realized": _num(f["realized_price"]),
+            "tmm": _num(f["tmm"]),
+            "ratio": _num(f["ratio"], 4),
+        }
+    cost_cards, cost_warn = _cost_cards(table, cb, check, cb_error)
 
     rows = []
     for _, r in table.tail(30).iloc[::-1].iterrows():
@@ -51,6 +112,14 @@ def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = N
             f"<td><span class='pill' style='background:{c}'>{html.escape(r['status'])}</span></td></tr>"
         )
 
+    chart2_html = ""
+    if chart2:
+        chart2_html = """
+<h2>Cost basis</h2>
+<div class="muted">What holders paid on average. Below the dashed line at 1.0, active investors are at a loss on average.
+On-chain values come from BGeometrics with about a 7-day delay.</div>
+<div id="chart2" class="chart" style="height:560px"></div>"""
+
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -59,14 +128,15 @@ def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = N
 <style>
  body{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;margin:0;background:#f8fafc;color:#0f172a}}
  main{{max-width:1000px;margin:0 auto;padding:20px}}
- h1{{font-size:1.3rem;margin:0 0 4px}} .muted{{color:#64748b;font-size:.85rem}}
+ h1{{font-size:1.3rem;margin:0 0 4px}} h2{{font-size:1.1rem;margin:28px 0 4px}} .muted{{color:#64748b;font-size:.85rem;margin-bottom:8px}}
  .status{{border-radius:12px;padding:18px 20px;color:#fff;margin:16px 0;background:{colour}}}
  .status .label{{font-size:1.6rem;font-weight:700;letter-spacing:.02em}}
- .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}}
+ .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-bottom:16px}}
  .card{{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}}
  .card .k{{font-size:.75rem;color:#64748b;text-transform:uppercase;letter-spacing:.04em}}
  .card .v{{font-size:1.25rem;font-weight:600;margin-top:2px}} .card .s{{font-size:.85rem;color:#475569}}
- #chart{{background:#fff;border:1px solid #e2e8f0;border-radius:10px;height:460px}}
+ .chart{{background:#fff;border:1px solid #e2e8f0;border-radius:10px;height:460px}}
+ .warn{{background:#fef3c7;color:#92400e;border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:.85rem}}
  table{{width:100%;border-collapse:collapse;background:#fff;font-size:.85rem;margin-top:16px}}
  th,td{{padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;white-space:nowrap}}
  th:first-child,td:first-child{{text-align:left}} th{{color:#64748b;font-weight:600}}
@@ -74,7 +144,7 @@ def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = N
  .tablewrap{{overflow-x:auto}} footer{{margin:20px 0;font-size:.8rem;color:#64748b}}
 </style></head><body><main>
 <h1>BTC 200-day moving average monitor</h1>
-<div class="muted">Last completed daily close: {last['date']:%d.%m.%Y} (UTC) · updated {berlin} Berlin time · data: Kraken BTC/USD</div>
+<div class="muted">Last completed daily close: {last['date']:%d.%m.%Y} (UTC) · updated {berlin} Berlin time · prices: Kraken BTC/USD</div>
 
 <div class="status"><div class="label">{html.escape(last['status'])}</div><div>{explanation}</div></div>
 
@@ -86,9 +156,13 @@ def render(table: pd.DataFrame, cfg: Config = Config(), now: datetime | None = N
   <div class="s">price {_pct(last['dist_wma'])}</div></div>
  <div class="card"><div class="k">Closes above 200-DMA</div><div class="v">{int(last['streak'])} / {cfg.confirm_closes}</div>
   <div class="s">needed to confirm</div></div>
+ {cost_cards}
 </div>
+{cost_warn}
 
-<div id="chart"></div>
+<h2>Trend</h2>
+<div id="chart" class="chart"></div>
+{chart2_html}
 
 <div class="tablewrap"><table>
 <thead><tr><th>Date</th><th>Close</th><th>200-DMA</th><th>vs DMA</th><th>200-WMA</th><th>vs WMA</th><th>Streak</th><th>Status</th></tr></thead>
@@ -99,22 +173,63 @@ Rules: <b>CONFIRMED</b> = {cfg.confirm_closes}+ consecutive daily closes above t
 <b>RECLAIM CANDIDATE</b> = 1–{cfg.confirm_closes - 1} closes above it.
 <b>FLOOR ZONE</b> = below the 200-day average and within +{cfg.floor_band:.0%} of the 200-week average (or below it).
 Daily candles close at 00:00 UTC; weekly candles (Kraken) close Thursdays 00:00 UTC.
-Full history: <a href="history.csv">history.csv</a>. Information only, not investment advice.
+Realized price and True Market Mean are retrieved from BGeometrics (bitcoin-data.com), not calculated here;
+✅ means they passed the daily consistency checks (realized cap = investor cap + thermocap within 1%, no daily jump above 3%, not older than 14 days).
+Data: <a href="history.csv">history.csv</a> · <a href="costbasis.csv">costbasis.csv</a>. Information only, not investment advice.
 </footer>
 </main>
 <script>
-const d = {json.dumps(chart)};
-const start = d.dates[Math.max(0, d.dates.length - 365)];
+const d1 = {json.dumps(chart1)};
+const d2 = {json.dumps(chart2)};
+const end = d1.dates[d1.dates.length - 1];
+const start = new Date(new Date(end).getTime() - 365 * 864e5).toISOString().slice(0, 10);
+const buttons = [{{count:3,label:'3M',step:'month',stepmode:'backward'}},
+                 {{count:1,label:'1Y',step:'year',stepmode:'backward'}},{{step:'all',label:'All'}}];
+const cfg = {{responsive:true, displaylogo:false}};
+
 Plotly.newPlot('chart', [
-  {{x:d.dates, y:d.close, name:'Close', line:{{color:'#0f172a', width:1.5}}}},
-  {{x:d.dates, y:d.sma200d, name:'200-day avg', line:{{color:'#2563eb', width:2}}}},
-  {{x:d.dates, y:d.sma200w, name:'200-week avg', line:{{color:'#b45309', width:2, dash:'dot'}}}}
+  {{x:d1.dates, y:d1.close, name:'Close', line:{{color:'#0f172a', width:1.5}}}},
+  {{x:d1.dates, y:d1.sma200d, name:'200-day avg', line:{{color:'#2563eb', width:2}}}},
+  {{x:d1.dates, y:d1.sma200w, name:'200-week avg', line:{{color:'#b45309', width:2, dash:'dot'}}}}
 ], {{
   margin:{{l:60,r:20,t:20,b:40}}, hovermode:'x unified', legend:{{orientation:'h', y:1.08}},
   yaxis:{{type:'log', tickprefix:'$', tickformat:',.0f'}},
-  xaxis:{{range:[start, d.dates[d.dates.length-1]], rangeslider:{{visible:true}},
-         rangeselector:{{buttons:[{{count:3,label:'3M',step:'month',stepmode:'backward'}},
-                                 {{count:1,label:'1Y',step:'year',stepmode:'backward'}},{{step:'all',label:'All'}}]}}}}
-}}, {{responsive:true, displaylogo:false}});
+  xaxis:{{range:[start, end], rangeslider:{{visible:true}}, rangeselector:{{buttons}}}}
+}}, cfg);
+
+if (d2) {{
+  const r = d2.ratio.filter(v => v !== null);
+  const lo = Math.min(0.4, Math.min(...r) * 0.95), hi = Math.max(1.6, Math.max(...r) * 1.05);
+  Plotly.newPlot('chart2', [
+    {{x:d2.dates, y:d2.price, name:'Price', line:{{color:'#0f172a', width:1.5}}}},
+    {{x:d2.dates, y:d2.realized, name:'Realized price', line:{{color:'#7c3aed', width:2}}}},
+    {{x:d2.dates, y:d2.tmm, name:'True Market Mean', line:{{color:'#059669', width:2}}}},
+    {{x:d2.dates, y:d2.ratio, name:'Price ÷ TMM', yaxis:'y2', line:{{color:'#0f172a', width:1.5}}}}
+  ], {{
+    margin:{{l:60,r:20,t:50,b:40}}, hovermode:'x unified', legend:{{orientation:'h', x:0.2, y:1.1}},
+    yaxis:{{type:'log', tickprefix:'$', tickformat:',.0f', domain:[0.38, 1]}},
+    yaxis2:{{domain:[0, 0.28], range:[lo, hi], title:{{text:'Price ÷ TMM'}}}},
+    xaxis:{{range:[start, end], rangeselector:{{buttons, x:0, y:1.1, yref:'paper'}}, anchor:'y2'}},
+    shapes:[
+      {{type:'rect', xref:'paper', x0:0, x1:1, yref:'y2', y0:lo, y1:1, fillcolor:'#fee2e2', opacity:0.6, line:{{width:0}}, layer:'below'}},
+      {{type:'line', xref:'paper', x0:0, x1:1, yref:'y2', y0:1, y1:1, line:{{color:'#991b1b', width:1, dash:'dash'}}}}
+    ]
+  }}, cfg);
+
+  // keep the two charts' time ranges in step
+  let syncing = false;
+  const link = (src, dst) => document.getElementById(src).on('plotly_relayout', ev => {{
+    if (syncing) return;
+    let range = null;
+    if (ev['xaxis.range[0]']) range = [ev['xaxis.range[0]'], ev['xaxis.range[1]']];
+    else if (ev['xaxis.range']) range = ev['xaxis.range'];
+    else if (ev['xaxis.autorange']) range = 'auto';
+    if (!range) return;
+    syncing = true;
+    const upd = range === 'auto' ? {{'xaxis.autorange': true}} : {{'xaxis.range': range}};
+    Plotly.relayout(dst, upd).then(() => {{ syncing = false; }});
+  }});
+  link('chart', 'chart2'); link('chart2', 'chart');
+}}
 </script></body></html>
 """
