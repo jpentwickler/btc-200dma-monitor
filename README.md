@@ -7,7 +7,7 @@ published as a static page with GitHub Pages.
 
 ## What it does
 
-Every night at 00:10 UTC (01:10 Berlin), GitHub Actions:
+Every night at 00:37 UTC (01:37 Berlin), with a backup run at 04:37 UTC, GitHub Actions:
 
 1. Fetches completed daily and weekly BTC/USD candles from Kraken's public API (no account needed).
 2. Calculates the 200-day simple moving average, the 200-week simple moving average, the

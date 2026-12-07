@@ -2,7 +2,10 @@ name: Daily BTC 200-DMA report
 
 on:
   schedule:
-    - cron: "10 0 * * *"   # 00:10 UTC = 01:10 Berlin (winter) / 02:10 (summer)
+    # GitHub runs schedules best-effort and often delays or skips runs near the full hour,
+    # so run at an unusual minute, with a backup run later in the night.
+    - cron: "37 0 * * *"   # 00:37 UTC = 01:37 Berlin (winter) / 02:37 (summer)
+    - cron: "37 4 * * *"   # backup: 04:37 UTC = 05:37 Berlin (winter) / 06:37 (summer)
   push:
     branches: [main]
   workflow_dispatch:
