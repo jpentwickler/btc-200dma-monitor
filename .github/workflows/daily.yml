@@ -38,6 +38,9 @@ jobs:
       - name: Build report
         run: python -m monitor.build --out site
 
+      - name: Add study plan page
+        run: cp -r mathe-abi site/
+
       - name: Commit stored data
         run: |
           git config user.name "github-actions[bot]"

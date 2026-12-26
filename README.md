@@ -69,3 +69,9 @@ Thresholds are set in `monitor/signals.py` (`CONFIRM_CLOSES`, `FLOOR_BAND`, `SLO
 - Trigger a run manually: Actions → *Daily BTC 200-DMA report* → *Run workflow*.
 
 Information only, not investment advice.
+
+## Other page in this repo
+
+`mathe-abi/` is a separate static page (a study plan), copied unchanged into the published site at
+https://jpentwickler.github.io/btc-200dma-monitor/mathe-abi/. It shares no code or data with the report.
+Entries made there stay in the visitor's browser.
